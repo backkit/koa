@@ -1,9 +1,10 @@
 const fs = require('fs');
-const session = require('koa-session')
-const router = require('koa-router');
-const bodyParser = require('koa-bodyparser');
+const session = require('koa-session').default
+const router = require('@koa/router');
+const {bodyParser} = require('@koa/bodyparser');
 const koa = require('koa');
 const MemorySessionStore = require(`${__dirname}/memory-session-store.js`);
+const {once} = require("node:events");
 
 class KoaService {
 
@@ -20,7 +21,7 @@ class KoaService {
     this.koaconf = config.get('koa');
     this.port = this.koaconf.http && this.koaconf.http.port ? this.koaconf.http.port : 3000;
     this._sessionStores = {
-      memory: MemorySessionStore
+      memory: MemorySessionStore()
     };
   }
 
@@ -29,6 +30,18 @@ class KoaService {
    */
   init() {
     if (!this._initDone) {
+      // error handler
+      this.app.use(async (ctx, next) => {
+        try {
+          await next();
+        } catch (err) {
+          ctx.status = err.status || 500;
+          ctx.type = 'application/json';
+          ctx.body = {err: err.message};
+          ctx.app.emit('error', err, ctx);
+        }
+      });
+
       // application secret key (used to encrypt cookies for example)
       if (this.koaconf.keys) {
         this.app.keys = this.koaconf.keys;
@@ -63,18 +76,6 @@ class KoaService {
       // use routes
       this.rr.forEach(el => {
         this.app.use(el.routes());
-      });
-
-      // error handler
-      this.app.use(async (ctx, next) => {
-        try {
-          await next();
-        } catch (err) {
-          ctx.status = err.status || 500;
-          ctx.type = 'application/json';
-          ctx.body = {err: err.message};
-          ctx.app.emit('error', err, ctx);
-        }
       });
 
       this.app.on('error', (err) => {
@@ -115,12 +116,19 @@ class KoaService {
    */
   async run() {
     this.init();
-    this.app.listen(this.port);
+    this.server = this.app.listen(this.port);
+    await once(this.server, "listening");
+    return this.server;
   }
 
   /**
    * DI for controllers
    */
+  async stop() {
+    if (!this.server?.listening) return;
+    await new Promise((resolve, reject) => this.server.close(error => error ? reject(error) : resolve()));
+  }
+
   register() {
     return `${this.appdir}/res/koa/*.js`;
   }
